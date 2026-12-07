@@ -343,6 +343,99 @@ TARGETS: List[Dict[str, Any]] = [
     ashby("Character.ai", "character", "https://character.ai/careers"),
 ]
 
+# ---------------------------------------------------------------------------
+# Bulk ATS directory: Greenhouse / Lever / Ashby
+# ---------------------------------------------------------------------------
+# The hand-curated targets above stay intentionally small. The long tail comes
+# from ats_boards.json, refreshed with ``sync_ats_directory.py``. Keeping the
+# directory in the repo means a scan never depends on the CSV being reachable.
+ATS_DIRECTORY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ats_boards.json")
+ATS_DIRECTORY_LIMIT = 2000
+
+
+def _ats_fallback_url(ats: str, slug: str) -> str:
+    if ats == "greenhouse":
+        return f"https://boards.greenhouse.io/{slug}"
+    if ats == "lever":
+        return f"https://jobs.lever.co/{slug}"
+    if ats == "ashby":
+        return f"https://jobs.ashbyhq.com/{slug}"
+    return ""
+
+
+def _load_ats_directory(
+    path: Optional[str] = None,
+    *,
+    exclude_targets: Optional[List[Dict[str, Any]]] = None,
+    limit: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Load bulk Greenhouse/Lever/Ashby targets from ats_boards.json.
+
+    Existing curated targets win: a board is skipped when the same
+    ``(kind, board)`` pair or company display name is already configured.
+    """
+    directory_path = path or os.environ.get("ATS_DIRECTORY_PATH") or ATS_DIRECTORY_PATH
+    if not os.path.exists(directory_path):
+        return []
+
+    configured_limit = limit
+    if configured_limit is None:
+        try:
+            configured_limit = int(os.environ.get("ATS_DIRECTORY_LIMIT", ATS_DIRECTORY_LIMIT))
+        except ValueError:
+            configured_limit = ATS_DIRECTORY_LIMIT
+
+    with open(directory_path, encoding="utf-8") as handle:
+        rows = json.load(handle)
+    if not isinstance(rows, list):
+        return []
+
+    seen_boards: set[tuple[str, str]] = set()
+    seen_companies: set[str] = set()
+    for target in exclude_targets or []:
+        kind = target.get("kind")
+        board = target.get("board")
+        if kind and board:
+            seen_boards.add((kind, board))
+        if target.get("company"):
+            seen_companies.add(str(target["company"]).casefold())
+
+    loaded: List[Dict[str, Any]] = []
+    for row in rows:
+        if len(loaded) >= configured_limit:
+            break
+        if not isinstance(row, dict):
+            continue
+        ats = str(row.get("ats") or "").strip().lower()
+        slug = str(row.get("slug") or "").strip()
+        if ats not in {"greenhouse", "lever", "ashby"} or not slug:
+            continue
+        board_key = (ats, slug)
+        if board_key in seen_boards:
+            continue
+        company = str(row.get("company") or slug).strip() or slug
+        company_key = company.casefold()
+        if company_key in seen_companies:
+            continue
+
+        seen_boards.add(board_key)
+        seen_companies.add(company_key)
+        loaded.append(
+            {
+                "company": company,
+                "kind": ats,
+                "ats": {"greenhouse": "Greenhouse", "lever": "Lever", "ashby": "Ashby"}[ats],
+                "board": slug,
+                "fallback_url": str(row.get("board_url") or "").strip() or _ats_fallback_url(ats, slug),
+                "source": "ats_directory",
+            }
+        )
+    return loaded
+
+
+CURATED_TARGETS = list(TARGETS)
+TARGETS.extend(_load_ats_directory(exclude_targets=CURATED_TARGETS))
+
 EXPECTED_COMPANIES = frozenset(
     {
         "Anthropic", "Scale AI", "Stripe", "Figma", "Notion", "Datadog",
@@ -365,16 +458,17 @@ EXPECTED_COMPANIES = frozenset(
         "GitLab", "Vercel", "Supabase", "Linear", "Character.ai",
     }
 )
-EXPECTED_COMPANY_COUNT = len(EXPECTED_COMPANIES)
+CURATED_COMPANIES = frozenset(target["company"] for target in CURATED_TARGETS)
 CONFIGURED_COMPANIES = {target["company"] for target in TARGETS}
-assert len(TARGETS) == EXPECTED_COMPANY_COUNT and len(CONFIGURED_COMPANIES) == EXPECTED_COMPANY_COUNT, (
-    f"Expected {EXPECTED_COMPANY_COUNT} unique targets; configured {len(TARGETS)} entries / "
-    f"{len(CONFIGURED_COMPANIES)} unique companies."
+EXPECTED_COMPANY_COUNT = len(CONFIGURED_COMPANIES)
+assert len(CONFIGURED_COMPANIES) == len(TARGETS), (
+    f"Configured {len(TARGETS)} targets but only {len(CONFIGURED_COMPANIES)} unique company names."
 )
-assert CONFIGURED_COMPANIES == EXPECTED_COMPANIES, (
-    f"Target-list mismatch. Missing={sorted(EXPECTED_COMPANIES - CONFIGURED_COMPANIES)}; "
-    f"unexpected={sorted(CONFIGURED_COMPANIES - EXPECTED_COMPANIES)}"
+assert CURATED_COMPANIES == EXPECTED_COMPANIES, (
+    f"Curated target-list mismatch. Missing={sorted(EXPECTED_COMPANIES - CURATED_COMPANIES)}; "
+    f"unexpected={sorted(CURATED_COMPANIES - EXPECTED_COMPANIES)}"
 )
+assert CURATED_COMPANIES <= CONFIGURED_COMPANIES
 
 
 # ---------------------------------------------------------------------------

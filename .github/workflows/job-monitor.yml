@@ -16,6 +16,10 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # Rotate the ~2,000-board ATS directory across eight runs. Curated
+      # targets still use the A/B halves below.
+      ATS_DIRECTORY_SHARDS: "8"
 
     steps:
       - name: Check out repo (with prior state)

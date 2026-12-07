@@ -85,15 +85,48 @@ def health_summary(health_df) -> str:
 # open for days). Companies skipped in a run keep their baseline untouched:
 # reconcile only touches companies it actually scanned.
 # ---------------------------------------------------------------------------
-def apply_scan_half(module) -> None:
+def apply_scan_plan(module) -> None:
+    """Select this run's companies.
+
+    Curated targets keep the existing A/B behavior (each one roughly every
+    4 hours). The 2,000-board ATS directory is rotated in shards so a run does
+    not try to fetch every public board at once.
+    """
+    curated = [t for t in module.TARGETS if t.get("source") != "ats_directory"]
+    bulk = [t for t in module.TARGETS if t.get("source") == "ats_directory"]
+
     half = os.environ.get("SCAN_HALF", "all").strip().upper()
-    if half not in ("A", "B"):
-        return
-    names = sorted(t["company"] for t in module.TARGETS)
-    mid = (len(names) + 1) // 2
-    keep = set(names[:mid] if half == "A" else names[mid:])
-    module.TARGETS = [t for t in module.TARGETS if t["company"] in keep]
-    print(f"[halves] SCAN_HALF={half}: scanning {len(module.TARGETS)}/{len(names)} companies")
+    if half in ("A", "B"):
+        names = sorted(t["company"] for t in curated)
+        mid = (len(names) + 1) // 2
+        keep = set(names[:mid] if half == "A" else names[mid:])
+        curated = [t for t in curated if t["company"] in keep]
+        print(f"[halves] SCAN_HALF={half}: scanning {len(curated)}/{len(names)} curated companies")
+
+    try:
+        shards = int(os.environ.get("ATS_DIRECTORY_SHARDS", "8"))
+    except ValueError:
+        shards = 8
+    if shards > 1 and bulk:
+        raw_shard = os.environ.get("ATS_DIRECTORY_SHARD", "").strip()
+        if raw_shard:
+            try:
+                shard = int(raw_shard) % shards
+            except ValueError:
+                shard = 0
+        else:
+            try:
+                shard = int(os.environ.get("GITHUB_RUN_NUMBER", "0")) % shards
+            except ValueError:
+                shard = 0
+        bulk = bulk[shard::shards]
+        print(f"[ats-directory] shard {shard + 1}/{shards}: {len(bulk)} bulk boards")
+
+    module.TARGETS = curated + bulk
+    print(
+        f"[scan] {len(module.TARGETS)} targets "
+        f"({len(curated)} curated + {len(bulk)} ATS directory)"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -105,14 +138,11 @@ def selfcheck(module) -> int:
     print(f"fast_delta: {getattr(module, 'FAST_DELTA_MODE', False)}")
     print(f"budget_s: {module.SOURCE_SCAN_BUDGET_SECONDS}")
     print(f"db_path: {module.STATE_DB_PATH}")
-    half = os.environ.get("SCAN_HALF", "all").strip().upper()
-    if half in ("A", "B"):
-        assert set(t["company"] for t in module.TARGETS) <= set(module.EXPECTED_COMPANIES)
-        assert 0 < len(module.TARGETS) <= len(module.EXPECTED_COMPANIES)
-        print(f"SELFCHECK PASS (half {half})")
-    else:
-        assert len(module.TARGETS) == module.EXPECTED_COMPANY_COUNT
-        print("SELFCHECK PASS")
+    selected = {t["company"] for t in module.TARGETS}
+    assert len(selected) == len(module.TARGETS), "duplicate company names in scan plan"
+    assert selected <= set(module.CONFIGURED_COMPANIES), "scan plan contains an unknown company"
+    print(f"targets selected: {len(module.TARGETS)} / {module.EXPECTED_COMPANY_COUNT}")
+    print("SELFCHECK PASS")
     return 0
 
 
@@ -146,7 +176,7 @@ def main() -> int:
     args = parser.parse_args()
 
     module = load_monitor_module()
-    apply_scan_half(module)
+    apply_scan_plan(module)
 
     if args.selfcheck:
         return selfcheck(module)

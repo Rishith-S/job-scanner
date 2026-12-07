@@ -1,7 +1,8 @@
 # Entry-Level CS Job Monitor — GitHub Actions Deployment
 
-Scans 87 companies' career boards every 2 hours, diffs against the previous
-successful scan, and emails you only NEW / REOPENED entry-level US roles.
+Scans curated targets every 2 hours and rotates the ~2,000-board ATS
+directory across runs, diffs against the previous successful scan, and emails
+you only NEW / REOPENED entry-level US roles.
 
 ## Setup (one time, ~10 minutes)
 
@@ -63,6 +64,28 @@ get emailed whenever a matching role appears or reappears.
   company, title, location, entry evidence, direct apply link
 - Source-health footer in every alert so partial scans are visible
 - State persisted in `job_state.sqlite3`, committed back to the repo each run
+
+### ATS directory coverage
+
+The hand-curated companies live in `entry_level_cs_job_monitor_colab.py` and
+keep the existing A/B schedule. The long tail lives in `ats_boards.json`:
+about 2,000 public **Greenhouse, Lever, and Ashby** boards, pulled from the open
+[`storesignalhq/ats-job-boards`](https://github.com/storesignalhq/ats-job-boards)
+directory.
+
+Because 2,000 boards cannot fit in one 45-minute Actions run, `run_monitor.py`
+scans one of eight directory shards per run (250 boards). Every directory board
+is checked roughly every 16 hours; curated targets keep their faster cadence.
+
+Refresh the directory after the upstream CSV changes:
+
+```bash
+python3 sync_ats_directory.py --limit 2000
+```
+
+Set `ATS_DIRECTORY_SHARDS=1` for a local full-directory scan, or
+`ATS_DIRECTORY_LIMIT=500` to try a smaller slice. The JSON is committed, so a
+scheduled scan never depends on the CSV being reachable.
 
 ## Tuning
 
